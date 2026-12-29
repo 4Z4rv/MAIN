@@ -44,7 +44,7 @@ details>button{margin-bottom:10px}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/lz-string/1.5.0/lz-string.min.js"></script>
 <script>
 const NAMES = 'savemgr:names';
-let names = {}, titles = {};
+let names = {}, titles = {}, slots = {};
 try { names = JSON.parse(localStorage.getItem(NAMES)) || {}; } catch {}
 const $ = id => document.getElementById(id);
 let items = [];
@@ -109,6 +109,7 @@ async function scan() {
 // Tên game nằm trong file "global": MV nén bằng LZString, MZ nén bằng deflate
 async function readTitles() {
   titles = {};
+  slots = {};
   for (const it of items) {
     if (!/(RPG Global|rmmzsave\.[^.]*\.global)$/.test(String(it.key))) continue;
     try {
@@ -120,7 +121,9 @@ async function readTitles() {
       const data = JSON.parse(json);
       const list = Array.isArray(data) ? data : data['@a'] || [];
       const found = [...new Set(list.map(x => x && x.title).filter(Boolean))];
-      if (found.length) titles[it.group] = found.join(', ');
+      (data['@a'] || data).forEach?.((x, i) => { if (x?.title) slots[it.group + '|' + i] = x.title; });
+      if (found.length > 1 && it.game.startsWith('Save dùng chung')) titles[it.group] = `Dùng chung (${found.length} game)`;
+      else if (found.length) titles[it.group] = found.join(', ');
     } catch {}
   }
 }
@@ -208,7 +211,6 @@ function render() {
     let base = first.game;
     if (base.startsWith('Game ID ')) base = 'Game MZ ' + ++mz;
     let label = names[g] || titles[g] || base;
-    if (k === 0 && !names[g] && titles[g]) label = 'Dùng chung: ' + titles[g];
     if (!(label + base + KINDS[k]).toLowerCase().includes(q)) continue;
 
     const card = el('section', '', 'k' + k), head = el('div', '', 'row'), info = el('span');
@@ -221,12 +223,15 @@ function render() {
     if (!open.has(g)) continue;
 
     const boxes = [];
-    for (const it of list) {
+    const slot = x => Number(String(x.key).match(/(?:File|\.file)(\d+)$/i)?.[1] ?? 1e9);
+    for (const it of [...list].sort((a, b) => slot(a) - slot(b))) {
       const row = el('div', '', 'row'), box = el('input'), text = el('span');
       box.type = 'checkbox';
       boxes.push([box, it]);
       // Ẩn Game ID khỏi tên mục
       text.textContent = String(it.key).replace(/rmmzsave\.[^.]*\./, '');
+      const game = slots[g + '|' + slot(it)];
+      if (game) text.append(el('small', game));
       const view = button('Xem', async () => {
         const next = row.nextSibling;
         if (next?.tagName === 'PRE') return next.remove();
