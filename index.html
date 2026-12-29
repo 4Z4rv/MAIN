@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kho save game</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef1f6;--card:#fff;--ink:#182033;--line:#c5ccda;--accent:#3550c8;--bad:#b3263e}
+@media(prefers-color-scheme:dark){:root{--bg:#171c2a;--card:#222939;--ink:#e8ecf5;--line:#3b455c;--accent:#93a6ff;--bad:#ff8496}}
+body{margin:0 auto;max-width:760px;padding:16px;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+button,input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:6px 12px}
+button{cursor:pointer}
+#bar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+#q{flex:1;min-width:180px}
+details{background:var(--card);border-left:6px solid var(--accent);border-radius:6px;margin:8px 0;padding:8px 12px}
+summary{cursor:pointer;overflow-wrap:anywhere}
+summary small{display:block;opacity:.7}
+.row{display:flex;gap:8px;align-items:center;border-top:1px solid var(--line);padding:4px 0}
+.row span{flex:1;overflow-wrap:anywhere}
+.del{color:var(--bad)}
+</style>
+<h1>Kho save game</h1>
+<p>Đánh dấu game cần xử lý. Nhớ đóng các tab game trước khi nhập hoặc xóa.</p>
+<div id="bar">
+  <input id="q" placeholder="Tìm tên game">
+  <button id="exp">Xuất game đã chọn</button>
+  <button id="all">Xuất tất cả</button>
+  <button id="imp">Nhập file backup</button>
+  <button id="del" class="del">Xóa game đã chọn</button>
+  <input id="file" type="file" accept=".json" hidden>
+</div>
+<p id="msg" role="status"></p>
+<div id="list">Đang đọc dữ liệu…</div>
+<script>
+const $ = id => document.getElementById(id);
+let items = [];
+const picked = new Set();
+const req = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+const finished = t => new Promise((ok, no) => { t.oncomplete = ok; t.onabort = t.onerror = () => no(t.error); });
+
+function classify(it) {
+  const k = String(it.key);
+  let m;
+  if ((m = k.match(/^(?:(.*):)?(RPG (?:File\d+|Global|Config).*)$/)))
+    return ['RPG Maker MV', m[1] || 'Save dùng chung (chưa tách)'];
+  if ((m = k.match(/^(?:(.*):)?rmmzsave\.([^.]*)\./)))
+    return ['RPG Maker MZ', m[1] || 'Game ID ' + m[2]];
+  if (it.db && /renpy/i.test(it.db + k)) {
+    m = k.match(/\.renpy\/([^/]+)/);
+    return ["Ren'Py", m ? m[1] : it.db];
+  }
+  return ['Khác', it.db ? it.db + ' / ' + it.store : 'localStorage'];
+}
+
+const size = v => v == null ? 0 : typeof v === 'string' ? v.length :
+  v.byteLength ?? v.size ?? (typeof v === 'object' ? Object.values(v).reduce((a, x) => a + size(x), 0) : 8);
+
+async function openDb(name, version, setup) {
+  const r = indexedDB.open(name, version);
+  if (setup) r.onupgradeneeded = () => setup(r.result, r.transaction);
+  const db = await req(r);
+  db.onversionchange = () => db.close();
+  return db;
+}
+
+async function scan() {
+  items = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i), value = localStorage.getItem(key);
+    items.push({ key, value });
+  }
+  const dbs = indexedDB.databases ? await indexedDB.databases() : [];
+  for (const { name } of dbs) {
+    const db = await openDb(name);
+    for (const store of db.objectStoreNames) {
+      const s = db.transaction(store).objectStore(store);
+      const [keys, values] = await Promise.all([req(s.getAllKeys()), req(s.getAll())]);
+      const schema = { version: db.version, keyPath: s.keyPath, autoIncrement: s.autoIncrement,
+        indexes: [...s.indexNames].map(n => { const x = s.index(n); return [n, x.keyPath, { unique: x.unique, multiEntry: x.multiEntry }]; }) };
+      keys.forEach((key, i) => items.push({ db: name, store, key, value: values[i], schema }));
+    }
+    db.close();
+  }
+  for (const it of items) {
+    [it.engine, it.game] = classify(it);
+    it.group = it.engine + '|' + it.game;
+  }
+  render();
+}
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+function render() {
+  const groups = {};
+  for (const it of items) (groups[it.group] ||= []).push(it);
+  const q = $('q').value.toLowerCase();
+  $('list').textContent = '';
+  for (const [g, list] of Object.entries(groups).sort()) {
+    if (!g.toLowerCase().includes(q)) continue;
+    const d = el('details'), s = el('summary'), c = el('input');
+    c.type = 'checkbox';
+    c.checked = picked.has(g);
+    c.onchange = () => c.checked ? picked.add(g) : picked.delete(g);
+    const kb = list.reduce((a, x) => a + size(x.value), 0) / 1024;
+    s.append(c, ' ' + list[0].game, el('small', `${list[0].engine}, ${list.length} mục, khoảng ${kb.toFixed(1)} KB`));
+    d.append(s);
+    for (const it of list) {
+      const row = el('div', '', 'row'), b = el('button', 'Xóa', 'del');
+      b.onclick = () => confirm('Xóa mục này?\n' + it.key) && run(() => remove([it]), 'Đã xóa.');
+      row.append(el('span', String(it.key)), b);
+      d.append(row);
+    }
+    $('list').append(d);
+  }
+  if (!$('list').childNodes.length) $('list').textContent = 'Không có dữ liệu nào. Trang này phải cùng tên miền với game.';
+}
+
+const b64 = u => { let s = ''; for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode(...u.subarray(i, i + 32768)); return btoa(s); };
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+
+async function enc(v) {
+  if (v === undefined) return { $: 'u' };
+  if (v === null || typeof v !== 'object') return v;
+  if (v instanceof Date) return { $: 'd', d: v.getTime() };
+  if (v instanceof ArrayBuffer) return { $: 'ab', d: b64(new Uint8Array(v)) };
+  if (ArrayBuffer.isView(v)) return { $: 'ta', t: v.constructor.name, d: b64(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)) };
+  if (v instanceof Blob) return { $: 'b', t: v.type, d: b64(new Uint8Array(await v.arrayBuffer())) };
+  if (v instanceof Map) return { $: 'm', d: await enc([...v]) };
+  if (v instanceof Set) return { $: 's', d: await enc([...v]) };
+  if (Array.isArray(v)) return Promise.all(v.map(enc));
+  const o = {};
+  for (const k in v) o[k] = await enc(v[k]);
+  return '$' in o ? { $: 'o', d: o } : o;
+}
+
+function dec(v) {
+  if (v === null || typeof v !== 'object') return v;
+  if (Array.isArray(v)) return v.map(dec);
+  const obj = o => Object.fromEntries(Object.entries(o).map(([k, x]) => [k, dec(x)]));
+  switch (v.$) {
+    case 'u': return undefined;
+    case 'd': return new Date(v.d);
+    case 'ab': return unb64(v.d).buffer;
+    case 'ta': return new window[v.t](unb64(v.d).buffer);
+    case 'b': return new Blob([unb64(v.d)], { type: v.t });
+    case 'm': return new Map(dec(v.d));
+    case 's': return new Set(dec(v.d));
+    case 'o': return obj(v.d);
+    default: return obj(v);
+  }
+}
+
+async function download(list) {
+  if (!list.length) throw Error('Chưa chọn game nào.');
+  const out = [];
+  for (const { db, store, key, value, schema } of list)
+    out.push({ db, store, schema, key: await enc(key), value: await enc(value) });
+  const a = el('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({ items: out })], { type: 'application/json' }));
+  a.download = 'save-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+async function restore(data) {
+  const byDb = {};
+  for (const x of data.items) {
+    const it = { ...x, key: dec(x.key), value: dec(x.value) };
+    if (it.db) (byDb[it.db] ||= []).push(it);
+    else localStorage.setItem(it.key, it.value);
+  }
+  for (const [name, list] of Object.entries(byDb)) {
+    const setup = db => {
+      for (const { store, schema } of list) {
+        if (db.objectStoreNames.contains(store)) continue;
+        const s = db.createObjectStore(store, { keyPath: schema.keyPath, autoIncrement: schema.autoIncrement });
+        schema.indexes.forEach(i => s.createIndex(...i));
+      }
+    };
+    const exists = (await indexedDB.databases()).some(d => d.name === name);
+    let db = await openDb(name, exists ? undefined : Math.max(...list.map(x => x.schema.version)), setup);
+    if (list.some(x => !db.objectStoreNames.contains(x.store))) {
+      const next = db.version + 1;
+      db.close();
+      db = await openDb(name, next, setup);
+    }
+    const t = db.transaction([...new Set(list.map(x => x.store))], 'readwrite');
+    for (const x of list) {
+      const s = t.objectStore(x.store);
+      s.keyPath === null ? s.put(x.value, x.key) : s.put(x.value);
+    }
+    await finished(t);
+    db.close();
+  }
+}
+
+async function remove(list) {
+  for (const it of list) {
+    if (!it.db) { localStorage.removeItem(it.key); continue; }
+    const db = await openDb(it.db);
+    const t = db.transaction(it.store, 'readwrite');
+    t.objectStore(it.store).delete(it.key);
+    await finished(t);
+    db.close();
+  }
+}
+
+async function run(job, done) {
+  $('msg').textContent = 'Đang xử lý…';
+  try { await job(); await scan(); $('msg').textContent = done; }
+  catch (e) { $('msg').textContent = 'Lỗi: ' + (e?.message || e); }
+}
+
+const selected = () => items.filter(x => picked.has(x.group));
+$('q').oninput = render;
+$('exp').onclick = () => run(() => download(selected()), 'Đã xuất file backup.');
+$('all').onclick = () => run(() => download(items), 'Đã xuất file backup.');
+$('imp').onclick = () => $('file').click();
+$('file').onchange = () => {
+  const f = $('file').files[0];
+  if (f && confirm('Các mục trùng tên sẽ bị ghi đè. Tiếp tục nhập?'))
+    run(async () => restore(JSON.parse(await f.text())), 'Đã nhập xong.');
+  $('file').value = '';
+};
+$('del').onclick = () => {
+  const list = selected();
+  if (list.length && confirm(`Xóa ${list.length} mục? Hãy xuất backup trước.`))
+    run(async () => { await remove(list); picked.clear(); }, 'Đã xóa.');
+};
+run(scan, '');
+</script>
+</html>
