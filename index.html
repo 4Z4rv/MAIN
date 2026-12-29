@@ -2,7 +2,7 @@
 <html lang="vi">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ꜱᴀᴠᴇ ᴍᴀɴᴀɢᴇʀ</title>
+<title>Kho save game</title>
 <style>
 :root{color-scheme:light dark;--bg:#eef1f6;--card:#fff;--ink:#182033;--line:#c5ccda;--accent:#3550c8;--bad:#b3263e}
 @media(prefers-color-scheme:dark){:root{--bg:#171c2a;--card:#222939;--ink:#e8ecf5;--line:#3b455c;--accent:#93a6ff;--bad:#ff8496}}
@@ -18,7 +18,7 @@ summary small{display:block;opacity:.7}
 .row span{flex:1;overflow-wrap:anywhere}
 .del{color:var(--bad)}
 </style>
-<h1>ꜱᴀᴠᴇ ᴍᴀɴᴀɢᴇʀ</h1>
+<h1>Kho save game</h1>
 <p>Đánh dấu game cần xử lý. Nhớ đóng các tab game trước khi nhập hoặc xóa.</p>
 <div id="bar">
   <input id="q" placeholder="Tìm tên game">
@@ -30,7 +30,11 @@ summary small{display:block;opacity:.7}
 </div>
 <p id="msg" role="status"></p>
 <div id="list">Đang đọc dữ liệu…</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/lz-string/1.5.0/lz-string.min.js"></script>
 <script>
+const NAMES = 'savemgr:names';
+let names = {}, titles = {};
+try { names = JSON.parse(localStorage.getItem(NAMES)) || {}; } catch {}
 const $ = id => document.getElementById(id);
 let items = [];
 const picked = new Set();
@@ -40,7 +44,7 @@ const finished = t => new Promise((ok, no) => { t.oncomplete = ok; t.onabort = t
 function classify(it) {
   const k = String(it.key);
   let m;
-  if ((m = k.match(/^(?:(.*):)?(RPG (?:File\d+|Global|Config).*)$/)))
+  if ((m = k.match(/^(?:(.*):)?(RPG .*)$/)))
     return ['RPG Maker MV', m[1] || 'Save dùng chung (chưa tách)'];
   if ((m = k.match(/^(?:(.*):)?rmmzsave\.([^.]*)\./)))
     return ['RPG Maker MZ', m[1] || 'Game ID ' + m[2]];
@@ -65,13 +69,16 @@ async function openDb(name, version, setup) {
 async function scan() {
   items = [];
   for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i), value = localStorage.getItem(key);
+    const key = localStorage.key(i);
+    if (key === NAMES) continue;
+    const value = localStorage.getItem(key);
     items.push({ key, value });
   }
   const dbs = indexedDB.databases ? await indexedDB.databases() : [];
   for (const { name } of dbs) {
     const db = await openDb(name);
     for (const store of db.objectStoreNames) {
+      if (store === 'local-forage-detect-blob-support') continue;
       const s = db.transaction(store).objectStore(store);
       const [keys, values] = await Promise.all([req(s.getAllKeys()), req(s.getAll())]);
       const schema = { version: db.version, keyPath: s.keyPath, autoIncrement: s.autoIncrement,
@@ -84,7 +91,27 @@ async function scan() {
     [it.engine, it.game] = classify(it);
     it.group = it.engine + '|' + it.game;
   }
+  await readTitles();
   render();
+}
+
+// Tên game nằm trong file "global": MV nén bằng LZString, MZ nén bằng deflate
+async function readTitles() {
+  titles = {};
+  for (const it of items) {
+    if (!/(RPG Global|rmmzsave\.[^.]*\.global)$/.test(String(it.key))) continue;
+    try {
+      let json;
+      if (it.db) {
+        const bytes = Uint8Array.from(it.value, c => c.charCodeAt(0));
+        json = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'))).text();
+      } else json = LZString.decompressFromBase64(it.value);
+      const data = JSON.parse(json);
+      const list = Array.isArray(data) ? data : data['@a'] || [];
+      const found = [...new Set(list.map(x => x && x.title).filter(Boolean))];
+      if (found.length) titles[it.group] = found.join(', ');
+    } catch {}
+  }
 }
 
 function el(tag, text, cls) {
@@ -100,14 +127,25 @@ function render() {
   const q = $('q').value.toLowerCase();
   $('list').textContent = '';
   for (const [g, list] of Object.entries(groups).sort()) {
-    if (!g.toLowerCase().includes(q)) continue;
+    const title = names[g] || titles[g];
+    const label = title ? `${title} (${list[0].game})` : list[0].game;
+    if (!(g + label).toLowerCase().includes(q)) continue;
     const d = el('details'), s = el('summary'), c = el('input');
     c.type = 'checkbox';
     c.checked = picked.has(g);
     c.onchange = () => c.checked ? picked.add(g) : picked.delete(g);
     const kb = list.reduce((a, x) => a + size(x.value), 0) / 1024;
-    s.append(c, ' ' + list[0].game, el('small', `${list[0].engine}, ${list.length} mục, khoảng ${kb.toFixed(1)} KB`));
+    s.append(c, ' ' + label, el('small', `${list[0].engine}, ${list.length} mục, khoảng ${kb.toFixed(1)} KB`));
     d.append(s);
+    const ren = el('button', 'Đặt tên');
+    ren.onclick = () => {
+      const n = prompt('Tên cho game này (để trống để dùng tên tự đọc):', names[g] || titles[g] || '');
+      if (n === null) return;
+      n.trim() ? names[g] = n.trim() : delete names[g];
+      try { localStorage.setItem(NAMES, JSON.stringify(names)); } catch {}
+      render();
+    };
+    d.append(ren);
     for (const it of list) {
       const row = el('div', '', 'row'), b = el('button', 'Xóa', 'del');
       b.onclick = () => confirm('Xóa mục này?\n' + it.key) && run(() => remove([it]), 'Đã xóa.');
