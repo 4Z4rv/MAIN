@@ -4,28 +4,39 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kho save game</title>
 <style>
-:root{color-scheme:light dark;--bg:#eef1f6;--card:#fff;--ink:#182033;--line:#c5ccda;--accent:#3550c8;--bad:#b3263e}
-@media(prefers-color-scheme:dark){:root{--bg:#171c2a;--card:#222939;--ink:#e8ecf5;--line:#3b455c;--accent:#93a6ff;--bad:#ff8496}}
-body{margin:0 auto;max-width:760px;padding:16px;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
-button,input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:6px 12px}
+:root{color-scheme:light dark;--bg:#f0f2f8;--card:#fff;--ink:#1c2340;--mute:#626b88;--line:#dce0ec;--accent:#4053d6;--on:#fff;--bad:#c02b45}
+@media(prefers-color-scheme:dark){:root{--bg:#141829;--card:#1f243a;--ink:#e9ebf6;--mute:#a1a9c6;--line:#333a58;--accent:#8e9cff;--on:#141829;--bad:#ff8a9c}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:760px;padding:24px 16px 48px;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+h1{margin:0;font-size:28px}
+p{color:var(--mute);margin:4px 0 16px}
+#msg{min-height:1.5em;margin:8px 0}
+button,input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 14px}
 button{cursor:pointer}
-#bar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
-#q{flex:1;min-width:180px}
-details{background:var(--card);border-left:6px solid var(--accent);border-radius:6px;margin:8px 0;padding:8px 12px}
-summary{cursor:pointer;overflow-wrap:anywhere}
-summary small{display:block;opacity:.7}
-.row{display:flex;gap:8px;align-items:center;border-top:1px solid var(--line);padding:4px 0}
-.row span{flex:1;overflow-wrap:anywhere}
+button:hover{border-color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#bar{display:flex;flex-wrap:wrap;gap:8px;position:sticky;top:0;background:var(--bg);padding:10px 0;z-index:1}
+#q{width:100%;padding:11px 14px}
+#exp{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:600}
+#del{margin-left:auto}
 .del{color:var(--bad)}
+section{background:var(--card);border-left:8px solid var(--c);border-radius:6px;margin:8px 0;padding:4px 12px}
+.k0{--c:#e08a00}.k1{--c:#2e9e5b}.k2{--c:#3b6fe0}.k3{--c:#c94f9b}.k4{--c:#80889a}
+b,small{display:block}small{color:var(--c)}
+.acts{display:flex;flex-wrap:wrap;gap:8px;padding:8px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:200px;overflow:auto;font-size:12px}
+.row{display:flex;gap:10px;align-items:center;border-top:1px solid var(--line);padding:6px 0}
+.row span{flex:1;min-width:0;overflow-wrap:anywhere;font-size:14px}
+.row button{padding:3px 10px;font-size:13px}
+details>button{margin-bottom:10px}
+@media(max-width:520px){#bar{position:static}#bar button{flex:1 1 40%}#del{margin-left:0}}
 </style>
 <h1>Kho save game</h1>
-<p>Đánh dấu game cần xử lý. Nhớ đóng các tab game trước khi nhập hoặc xóa.</p>
+<p>Bấm Sửa ở từng game. Nhớ đóng các tab game trước khi nhập, xóa hoặc đổi đường dẫn.</p>
 <div id="bar">
   <input id="q" placeholder="Tìm tên game">
-  <button id="exp">Xuất game đã chọn</button>
   <button id="all">Xuất tất cả</button>
   <button id="imp">Nhập file backup</button>
-  <button id="del" class="del">Xóa game đã chọn</button>
   <input id="file" type="file" accept=".json" hidden>
 </div>
 <p id="msg" role="status"></p>
@@ -121,38 +132,128 @@ function el(tag, text, cls) {
   return e;
 }
 
+const KINDS = ['Dùng chung, chưa tách', 'RPG Maker MV', 'RPG Maker MZ', "Ren'Py", 'Khác'];
+const open = new Set();
+const kind = it => it.game.startsWith('Save dùng chung') ? 0 : Math.max(1, KINDS.indexOf(it.engine));
+const today = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${p(d.getFullYear() % 100)}.${p(d.getDate())}.${p(d.getMonth() + 1)}`; };
+const fileName = n => (n.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 30) || 'game') + '-' + today() + '.json';
+
+function button(text, click, cls) {
+  const b = el('button', text, cls);
+  b.onclick = click;
+  return b;
+}
+
+async function preview(v) {
+  if (v?.contents) v = v.contents;
+  if (typeof v === 'string') {
+    for (const f of ['decompressFromBase64', 'decompressFromUTF16']) {
+      try { const t = LZString[f](v); if (t && /^[\[{"]/.test(t)) return t; } catch {}
+    }
+    try {
+      const u = Uint8Array.from(v, c => c.charCodeAt(0));
+      return await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('deflate'))).text();
+    } catch {}
+    return v;
+  }
+  if (ArrayBuffer.isView(v)) return new TextDecoder().decode(v);
+  return JSON.stringify(v);
+}
+
+// Tên khóa mới khi đổi đường dẫn
+function newKey(it, to) {
+  const k = String(it.key);
+  if (it.engine === "Ren'Py") return k.replace(/(\.renpy\/)[^/]+/, (m, a) => a + to);
+  return to + ':' + k.replace(/^.*?:(?=RPG |rmmzsave\.)/, '');
+}
+
+async function move(list, to) {
+  const todo = list.map(it => ({ it, key: newKey(it, to) })).filter(x => x.key !== String(x.it.key));
+  if (!todo.length) throw Error('Không có khóa nào cần đổi.');
+  const clash = todo.find(x => items.some(o => o.db === x.it.db && o.store === x.it.store && o.key === x.key));
+  if (clash) throw Error('Đích đã có save: ' + clash.key + '. Chưa đổi gì cả.');
+  await restore({ items: await Promise.all(todo.map(async ({ it, key }) =>
+    ({ db: it.db, store: it.store, schema: it.schema, key: await enc(key), value: await enc(it.value) }))) });
+  await remove(todo.map(x => x.it));
+}
+
+function changePath(list, label) {
+  const first = list[0], renpy = first.engine === "Ren'Py";
+  const old = renpy ? first.game : (String(first.key).match(/^(.*?):(?=RPG |rmmzsave\.)/)?.[1] || '');
+  let to = prompt('Nhập tên thư mục mới hoặc dán link game mới:', old);
+  if (to === null) return;
+  to = to.trim();
+  if (/^https?:/.test(to)) {
+    const path = decodeURI(new URL(to).pathname).replace(/index\.html$/, '').replace(/\/$/, '');
+    to = old.startsWith('/') && !renpy ? path : path.split('/').pop();
+  }
+  if (!to || to === old) return;
+  const warn = !old && !renpy ? '\nLưu ý: game phải có bản vá tiền tố thì mới thấy save sau khi đổi.' : '';
+  if (!confirm(`Đổi thật khóa save của "${label}"\ntừ "${old || '(không có)'}" sang "${to}"?\nMột file backup sẽ được tải trước.${warn}`)) return;
+  run(async () => {
+    await download(list, fileName(label));
+    await move(list, to);
+  }, 'Đã đổi đường dẫn.');
+}
+
 function render() {
   const groups = {};
   for (const it of items) (groups[it.group] ||= []).push(it);
   const q = $('q').value.toLowerCase();
+  const sorted = Object.entries(groups).sort((a, b) => kind(a[1][0]) - kind(b[1][0]) || a[0].localeCompare(b[0]));
   $('list').textContent = '';
-  for (const [g, list] of Object.entries(groups).sort()) {
-    const title = names[g] || titles[g];
-    const label = title ? `${title} (${list[0].game})` : list[0].game;
-    if (!(g + label).toLowerCase().includes(q)) continue;
-    const d = el('details'), s = el('summary'), c = el('input');
-    c.type = 'checkbox';
-    c.checked = picked.has(g);
-    c.onchange = () => c.checked ? picked.add(g) : picked.delete(g);
+  let mz = 0;
+  for (const [g, list] of sorted) {
+    const first = list[0], k = kind(first);
+    let base = first.game;
+    if (base.startsWith('Game ID ')) base = 'Game MZ ' + ++mz;
+    let label = names[g] || titles[g] || base;
+    if (k === 0 && !names[g] && titles[g]) label = 'Dùng chung: ' + titles[g];
+    if (!(label + base + KINDS[k]).toLowerCase().includes(q)) continue;
+
+    const card = el('section', '', 'k' + k), head = el('div', '', 'row'), info = el('span');
     const kb = list.reduce((a, x) => a + size(x.value), 0) / 1024;
-    s.append(c, ' ' + label, el('small', `${list[0].engine}, ${list.length} mục, khoảng ${kb.toFixed(1)} KB`));
-    d.append(s);
-    const ren = el('button', 'Đặt tên');
-    ren.onclick = () => {
-      const n = prompt('Tên cho game này (để trống để dùng tên tự đọc):', names[g] || titles[g] || '');
-      if (n === null) return;
-      n.trim() ? names[g] = n.trim() : delete names[g];
-      try { localStorage.setItem(NAMES, JSON.stringify(names)); } catch {}
-      render();
-    };
-    d.append(ren);
+    const place = first.db ? 'IndexedDB' : 'localStorage';
+    info.append(el('b', label), el('small', `${KINDS[k]}, ${place}, ${list.length} mục, ${kb.toFixed(1)} KB`));
+    head.append(info, button('Sửa', () => { open.has(g) ? open.delete(g) : open.add(g); render(); }));
+    card.append(head);
+    $('list').append(card);
+    if (!open.has(g)) continue;
+
+    const boxes = [];
     for (const it of list) {
-      const row = el('div', '', 'row'), b = el('button', 'Xóa', 'del');
-      b.onclick = () => confirm('Xóa mục này?\n' + it.key) && run(() => remove([it]), 'Đã xóa.');
-      row.append(el('span', String(it.key)), b);
-      d.append(row);
+      const row = el('div', '', 'row'), box = el('input'), text = el('span');
+      box.type = 'checkbox';
+      boxes.push([box, it]);
+      // Ẩn Game ID khỏi tên mục
+      text.textContent = String(it.key).replace(/rmmzsave\.[^.]*\./, '');
+      const view = button('Xem', async () => {
+        const next = row.nextSibling;
+        if (next?.tagName === 'PRE') return next.remove();
+        row.after(el('pre', (await preview(it.value)).slice(0, 1500)));
+      });
+      row.append(box, text, view);
+      card.append(row);
     }
-    $('list').append(d);
+    const chosen = () => boxes.filter(([b]) => b.checked).map(x => x[1]);
+    const acts = el('div', '', 'acts');
+    acts.append(
+      button('Chọn tất cả', () => { const on = boxes.some(([b]) => !b.checked); boxes.forEach(([b]) => b.checked = on); }),
+      button('Xuất dữ liệu', () => run(() => download(chosen().length ? chosen() : list, fileName(label)), 'Đã xuất file backup.')),
+      button('Đặt tên', () => {
+        const n = prompt('Tên hiển thị (để trống để dùng tên tự đọc):', label);
+        if (n === null || !confirm(n.trim() ? `Đổi tên hiển thị thành "${n.trim()}"?` : 'Bỏ tên đã đặt?')) return;
+        n.trim() ? names[g] = n.trim() : delete names[g];
+        try { localStorage.setItem(NAMES, JSON.stringify(names)); } catch {}
+        render();
+      }));
+    if (first.engine !== 'Khác') acts.append(button('Đổi đường dẫn', () => changePath(list, label)));
+    acts.append(button('Xóa mục đã chọn', () => {
+      const c = chosen();
+      if (!c.length) return void ($('msg').textContent = 'Hãy đánh dấu mục cần xóa.');
+      if (confirm(`Xóa ${c.length} mục của "${label}"?\nNên bấm Xuất dữ liệu trước.`)) run(() => remove(c), 'Đã xóa.');
+    }, 'del'));
+    card.append(acts);
   }
   if (!$('list').childNodes.length) $('list').textContent = 'Không có dữ liệu nào. Trang này phải cùng tên miền với game.';
 }
@@ -192,14 +293,14 @@ function dec(v) {
   }
 }
 
-async function download(list) {
-  if (!list.length) throw Error('Chưa chọn game nào.');
+async function download(list, name) {
+  if (!list.length) throw Error('Không có dữ liệu để xuất.');
   const out = [];
   for (const { db, store, key, value, schema } of list)
     out.push({ db, store, schema, key: await enc(key), value: await enc(value) });
   const a = el('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify({ items: out })], { type: 'application/json' }));
-  a.download = 'save-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+  a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
@@ -253,21 +354,14 @@ async function run(job, done) {
   catch (e) { $('msg').textContent = 'Lỗi: ' + (e?.message || e); }
 }
 
-const selected = () => items.filter(x => picked.has(x.group));
 $('q').oninput = render;
-$('exp').onclick = () => run(() => download(selected()), 'Đã xuất file backup.');
-$('all').onclick = () => run(() => download(items), 'Đã xuất file backup.');
+$('all').onclick = () => run(() => download(items, fileName('all')), 'Đã xuất file backup.');
 $('imp').onclick = () => $('file').click();
 $('file').onchange = () => {
   const f = $('file').files[0];
   if (f && confirm('Các mục trùng tên sẽ bị ghi đè. Tiếp tục nhập?'))
     run(async () => restore(JSON.parse(await f.text())), 'Đã nhập xong.');
   $('file').value = '';
-};
-$('del').onclick = () => {
-  const list = selected();
-  if (list.length && confirm(`Xóa ${list.length} mục? Hãy xuất backup trước.`))
-    run(async () => { await remove(list); picked.clear(); }, 'Đã xóa.');
 };
 run(scan, '');
 </script>
